@@ -23,6 +23,32 @@ class Event(Base):
     event_duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
+class DigitalTwinSimulation(Base):
+    """Pre-event simulator configuration and latest calculated result."""
+
+    __tablename__ = "digital_twin_simulations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    event_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    location_name: Mapped[str] = mapped_column(String(300), nullable=False)
+    latitude: Mapped[float] = mapped_column(Float, nullable=False)
+    longitude: Mapped[float] = mapped_column(Float, nullable=False)
+    event_boundary_geojson: Mapped[str | None] = mapped_column(Text, nullable=True)
+    restricted_areas_geojson: Mapped[str | None] = mapped_column(Text, nullable=True)
+    gates_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    expected_attendance: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    arrival_pattern: Mapped[str] = mapped_column(String(30), nullable=False, default="NORMAL")
+    duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="DRAFT")
+    overall_risk: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    peak_density: Mapped[float | None] = mapped_column(Float, nullable=True)
+    snapshots_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    scenarios_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = mapped_column(String(50), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(50), nullable=False)
+
+
 class User(Base):
     __tablename__ = "users"
 

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { PORTAL_SWITCH_PASSWORD, ROLES } from '../config/demoAuth'
+import Icon from './Icon'
 
 function Navbar({ showLinks = true }) {
   const navigate = useNavigate()
@@ -57,30 +58,31 @@ function Navbar({ showLinks = true }) {
 
       {showLinks && <div className="nav-links">
         <NavLink to={authority ? '/authority/dashboard' : '/organizer/dashboard'}>
-          {authority ? 'Authority Dashboard' : 'Organizer Dashboard'}
+          <Icon name="list" size={17} />
+          <span>{authority ? 'Authority Dashboard' : 'Organizer Dashboard'}</span>
         </NavLink>
 
         {authority ? (
           <>
-            <NavLink to={`${base}/events`}>Submitted Events</NavLink>
-            <NavLink to={`${base}/documents`}>Document Review</NavLink>
+            <NavLink to={`${base}/events`}><Icon name="list" size={17} /><span>Submitted Events</span></NavLink>
+            <NavLink to={`${base}/documents`}><Icon name="check" size={17} /><span>Document Review</span></NavLink>
           </>
         ) : (
           <>
-            <NavLink to="/events/register">Register Event</NavLink>
-            <NavLink to="/events">My Events</NavLink>
-            <NavLink to={`${base}/documents`}>Upload Documents</NavLink>
-            <NavLink to={`${base}/application-status`}>Track Status</NavLink>
-            {phase3EventId && <NavLink to={`/organizer/events/${phase3EventId}/crowd-time-machine`}>Crowd Time Machine</NavLink>}
-            {phase3EventId && <NavLink to={`/organizer/events/${phase3EventId}/response-commander`}>Response Commander</NavLink>}
-            {phase3EventId && <NavLink to={`/organizer/events/${phase3EventId}/explainable-ai`}>Explainable AI Assistant</NavLink>}
+            <NavLink to="/events/register"><Icon name="plus" size={17} /><span>Register Event</span></NavLink>
+            <NavLink to="/events"><Icon name="list" size={17} /><span>My Events</span></NavLink>
+            <NavLink to={`${base}/documents`}><Icon name="upload" size={17} /><span>Upload Documents</span></NavLink>
+            <NavLink to={`${base}/application-status`}><Icon name="check" size={17} /><span>Track Status</span></NavLink>
+            {phase3EventId && <NavLink to={`/organizer/events/${phase3EventId}/crowd-time-machine`}><Icon name="list" size={17} /><span>Crowd Time Machine</span></NavLink>}
+            {phase3EventId && <NavLink to={`/organizer/events/${phase3EventId}/response-commander`}><Icon name="check" size={17} /><span>Response Commander</span></NavLink>}
+            {phase3EventId && <NavLink to={`/organizer/events/${phase3EventId}/explainable-ai`}><Icon name="list" size={17} /><span>Explainable AI Assistant</span></NavLink>}
           </>
         )}
 
         <button className="nav-switch" type="button" onClick={() => { setSwitchOpen(true); setSwitchError(''); setSwitchPassword('') }}>
-          Switch Portal
+          <Icon name="list" size={17} /><span>Switch Portal</span>
         </button>
-        <button className="nav-logout" type="button" onClick={() => { logout(); navigate('/login', { replace: true }) }}>Log out</button>
+        <button className="nav-logout" type="button" onClick={() => { logout(); navigate('/login', { replace: true }) }}><Icon name="check" size={17} /><span>Log out</span></button>
       </div>}
       {switchOpen && <div className="portal-switch-backdrop" role="presentation" onClick={() => setSwitchOpen(false)}><form className="portal-switch-modal" role="dialog" aria-modal="true" onSubmit={confirmPortalSwitch} onClick={(event) => event.stopPropagation()}><span className="login-kicker">PORTAL ACCESS</span><h2>Switch to {authority ? 'Event Organizer' : 'Authority'}</h2><p>Enter the portal switch password to continue.</p><label htmlFor="portal-switch-password">Password</label><input id="portal-switch-password" autoFocus type="password" value={switchPassword} onChange={(event) => { setSwitchPassword(event.target.value); setSwitchError('') }} placeholder="Enter password" />{switchError && <div className="login-error" role="alert">{switchError}</div>}<div className="portal-switch-actions"><button type="button" onClick={() => setSwitchOpen(false)}>Cancel</button><button type="submit">Continue</button></div></form></div>}
     </nav>

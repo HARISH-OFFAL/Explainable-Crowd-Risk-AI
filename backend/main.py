@@ -1,14 +1,15 @@
 import os
+import logging
 import shutil
 import json
 import threading
 import re
-import smtplib
-from email.message import EmailMessage
-from email.utils import formatdate
+import time
 from uuid import uuid4
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
+from urllib.request import Request, urlopen
 import cv2
 import bcrypt
 
@@ -26,7 +27,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from .database import Base, SessionLocal, engine, get_db
-from .models import Event, User, EventDocument, MonitoringSession, Phase2RiskRecord, FlowAnalysisSession, TimeMachineSession, TimeMachineSnapshot, ResponsePlan, VenueLayout, InstabilitySnapshot, StoryboardSession, CommunicationPlan, CommunicationMessage, CommunicationObservation, DashboardSafetyAlert
+from .models import Event, User, EventDocument, MonitoringSession, Phase2RiskRecord, FlowAnalysisSession, TimeMachineSession, TimeMachineSnapshot, ResponsePlan, VenueLayout, InstabilitySnapshot, StoryboardSession, CommunicationPlan, CommunicationMessage, CommunicationObservation, DashboardSafetyAlert, DigitalTwinSimulation
 from .schemas import (
     EventCreate,
     EventUpdate,
@@ -51,6 +52,8 @@ from phase5.assistant.conversation_service import chat as crowdguard_chat
 from phase6.storyboard_service import generate_storyboard, ALGORITHM_VERSION as STORYBOARD_ALGORITHM_VERSION
 from .communication_engine import build_context as build_communication_context, build_plan as build_communication_plan
 from .safety_brief_pdf import build_safety_brief_pdf, safety_brief_filename
+from .services.digital_twin.engine import run_simulation
+from .services.email_service import EmailDeliveryError, email_service
 
 
 Base.metadata.create_all(bind=engine)
@@ -79,6 +82,13 @@ app = FastAPI(
 def warm_crowd_detector():
     """Load and warm YOLO before the first monitoring click."""
     warm_detector()
+    status = email_service.status()
+    print(f"SMTP configured: {'YES' if status['configured'] else 'NO'}")
+    print(f"SMTP host: {status['host'] or 'unset'}")
+    print(f"SMTP port: {status['port'] or 'unset'}")
+    print(f"SMTP username configured: {'YES' if status['username_configured'] else 'NO'}")
+    print(f"SMTP password configured: {'YES' if status['password_configured'] else 'NO'}")
+    print(f"SMTP from configured: {'YES' if status['from_email_configured'] else 'NO'}")
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PHASE2_VIDEOS = PROJECT_ROOT / "phase2" / "videos"
@@ -88,6 +98,26 @@ EMAIL_ALERT_LOCKS = {}
 PHASE3_ANALYSES = {}
 TIME_MACHINE_CACHE = {}
 ZONES = ("ZONE_A", "ZONE_B", "ZONE_C")
+GEOCODE_CACHE = {}
+GEOCODE_CACHE_TTL = 300
+
+
+@app.get("/system/email/status")
+def email_status():
+    """Return configuration presence only; never expose SMTP credentials."""
+    return email_service.status()
+
+
+def _cached_external_json(url, cache_key):
+    now = time.time()
+    cached = GEOCODE_CACHE.get(cache_key)
+    if cached and now - cached[0] < GEOCODE_CACHE_TTL:
+        return cached[1]
+    request = Request(url, headers={"User-Agent": "CrowdGuard-DigitalTwin/1.0 (final-year-project)"})
+    with urlopen(request, timeout=10) as response:
+        data = json.loads(response.read().decode("utf-8"))
+    GEOCODE_CACHE[cache_key] = (now, data)
+    return data
 
 
 def _safe_user(user):
@@ -721,7 +751,7 @@ def send_monitoring_email_alert(
     attach_snapshot = bool(payload.get("attach_snapshot", True))
 
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", recipient):
-        raise HTTPException(status_code=400, detail="Invalid recipient email")
+        raise HTTPException(status_code=400, detail="Recipient email is invalid.")
 
     if len(operator_note) > 2000:
         raise HTTPException(status_code=400, detail="Operator note is too long")
@@ -749,43 +779,6 @@ def send_monitoring_email_alert(
             raise HTTPException(
                 status_code=409,
                 detail="Monitoring snapshot is invalid",
-            ) from exc
-
-        smtp_host = os.getenv("SMTP_HOST", "").strip()
-        smtp_port = os.getenv("SMTP_PORT", "").strip()
-        smtp_username = os.getenv("SMTP_USERNAME", "").strip()
-        smtp_password = os.getenv("SMTP_PASSWORD", "").strip()
-        smtp_from_email = os.getenv("SMTP_FROM_EMAIL", "").strip()
-        smtp_from_name = os.getenv(
-            "SMTP_FROM_NAME",
-            "CrowdGuard Safety Intelligence",
-        ).strip()
-
-        missing = []
-        if not smtp_host:
-            missing.append("SMTP_HOST")
-        if not smtp_port:
-            missing.append("SMTP_PORT")
-        if not smtp_username:
-            missing.append("SMTP_USERNAME")
-        if not smtp_password:
-            missing.append("SMTP_PASSWORD")
-        if not smtp_from_email:
-            missing.append("SMTP_FROM_EMAIL")
-
-        if missing:
-            print("EMAIL ALERT CONFIG ERROR: Missing:", ", ".join(missing))
-            raise HTTPException(
-                status_code=500,
-                detail="Email service is not configured correctly",
-            )
-
-        try:
-            smtp_port_int = int(smtp_port)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=500,
-                detail="Email service port configuration is invalid",
             ) from exc
 
         source = snapshot.get("source") or {}
@@ -863,13 +856,7 @@ def send_monitoring_email_alert(
 
         if payload.get("communication_message"):
             body = "\n".join(["CrowdGuard Safety Communication", "", f"Event: {event_name}", f"Monitoring session: #{session.id}", f"Video timestamp: {video_timestamp:.1f} sec", f"Priority: {payload.get('communication_priority') or 'ADVISORY'}", "", "APPROVED MESSAGE", "", str(payload["communication_message"]), "", f"Generated: {generated}"])
-        message = EmailMessage()
-        message["From"] = f"{smtp_from_name} <{smtp_from_email}>"
-        message["To"] = recipient
-        message["Subject"] = payload.get("communication_subject") or f"CrowdGuard Monitoring Alert - {event_name} - Session #{session.id}"
-        message["Date"] = formatdate(localtime=False)
-        message.set_content(body)
-
+        attachment = None
         if attach_snapshot:
             communication_plan_id = payload.get("communication_plan_id")
             plan = None
@@ -901,47 +888,21 @@ def send_monitoring_email_alert(
             else:
                 plan_data = {"priority": payload.get("communication_priority"), "intent": "MONITOR_ONLY", "status": "NOT APPLICABLE", "source_state": {**snapshot, "monitoring_session_id": session.id, "current_people": current_people, "target_zone": highest_zone, "density": density_state, "timestamp_sec": video_timestamp}}
                 brief_filename = safety_brief_filename(session.event_id, "NA")
-            pdf_bytes = build_safety_brief_pdf(event, plan_data, approved_message, audience=audience, language=language, generated_at=datetime.now(timezone.utc).isoformat())
-            message.add_attachment(pdf_bytes, maintype="application", subtype="pdf", filename=brief_filename)
+            try:
+                pdf_bytes = build_safety_brief_pdf(event, plan_data, approved_message, audience=audience, language=language, generated_at=datetime.now(timezone.utc).isoformat())
+                attachment = (pdf_bytes, brief_filename, "pdf")
+            except Exception as exc:
+                # The snapshot is optional. Preserve delivery if PDF creation fails.
+                print(f"Snapshot attachment unavailable: {type(exc).__name__}")
 
-        print("\n========== EMAIL ALERT ==========")
-        print("Session:", session.id)
-        print("Recipient:", recipient)
-        print("SMTP host:", smtp_host)
-        print("SMTP port:", smtp_port_int)
-        print("SMTP username configured:", bool(smtp_username))
-        print("SMTP password configured:", bool(smtp_password))
-        print("Snapshot attached:", attach_snapshot)
-        print("=================================\n")
-
-        print("SMTP: connecting...")
-
-        with smtplib.SMTP(
-            smtp_host,
-            smtp_port_int,
-            timeout=20,
-        ) as smtp:
-            smtp.ehlo()
-
-            print("SMTP: connected")
-            print("SMTP: starting TLS...")
-
-            smtp.starttls()
-            smtp.ehlo()
-
-            print("SMTP: TLS success")
-            print("SMTP: login starting...")
-
-            smtp.login(
-                smtp_username,
-                smtp_password,
-            )
-
-            print("SMTP: login success")
-
-            smtp.send_message(message)
-
-            print("SMTP: message sent successfully")
+        email_service.send_email(
+            recipient=recipient,
+            subject=payload.get("communication_subject") or f"CrowdGuard Monitoring Alert - {event_name} - Session #{session.id}",
+            body=body,
+            attachment=attachment,
+            endpoint="monitoring-alert",
+            correlation_id=session.id,
+        )
 
         return {
             "message": f"Alert sent successfully to {recipient}",
@@ -952,44 +913,8 @@ def send_monitoring_email_alert(
     except HTTPException:
         raise
 
-    except smtplib.SMTPAuthenticationError as exc:
-        print("\n========== EMAIL ALERT ERROR ==========")
-        print("ERROR TYPE: SMTPAuthenticationError")
-        print("ERROR MESSAGE:", str(exc))
-        print("Possible cause: invalid/revoked Gmail App Password")
-        print("=======================================\n")
-
-        raise HTTPException(
-            status_code=500,
-            detail="Unable to authenticate with email service",
-        ) from exc
-
-    except smtplib.SMTPException as exc:
-        print("\n========== EMAIL ALERT ERROR ==========")
-        print("ERROR TYPE:", type(exc).__name__)
-        print("ERROR MESSAGE:", str(exc))
-        print("=======================================\n")
-
-        raise HTTPException(
-            status_code=500,
-            detail="Unable to send monitoring alert",
-        ) from exc
-
-    except Exception as exc:
-        print("\n========== EMAIL ALERT ERROR ==========")
-        print("ERROR TYPE:", type(exc).__name__)
-        print("ERROR MESSAGE:", str(exc))
-        print("SMTP_HOST configured:", bool(os.getenv("SMTP_HOST")))
-        print("SMTP_PORT configured:", bool(os.getenv("SMTP_PORT")))
-        print("SMTP_USERNAME configured:", bool(os.getenv("SMTP_USERNAME")))
-        print("SMTP_PASSWORD configured:", bool(os.getenv("SMTP_PASSWORD")))
-        print("SMTP_FROM_EMAIL configured:", bool(os.getenv("SMTP_FROM_EMAIL")))
-        print("=======================================\n")
-
-        raise HTTPException(
-            status_code=500,
-            detail="Unable to send monitoring alert",
-        ) from exc
+    except EmailDeliveryError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
     finally:
         lock.release()
@@ -2153,7 +2078,9 @@ def send_communication(event_id: int, plan_id: int, payload: dict, db: Session =
     except HTTPException:
         message.status = "FAILED"; record.status = "APPROVED"; db.commit(); raise
     except Exception as error:
-        message.status = "FAILED"; record.status = "APPROVED"; db.commit(); raise HTTPException(status_code=502, detail=f"{channel} delivery failed: {error}") from error
+        logging.getLogger("crowdguard.communication").exception("Communication delivery failed: %s", type(error).__name__)
+        message.status = "FAILED"; record.status = "APPROVED"; db.commit()
+        raise HTTPException(status_code=502, detail="Unable to send email." if channel == "EMAIL" else f"{channel} delivery failed") from error
     return {"status": "APPROVED", "channel": channel, "status_label": {"EMAIL": "SENT VIA EMAIL", "DASHBOARD": "SENT TO DASHBOARD", "PA_SIMULATION": "PA SIMULATED"}[channel], "simulation": channel == "PA_SIMULATION", "message": message.message, "plan": communication_payload(record, db)}
 
 
@@ -2219,3 +2146,133 @@ def dismiss_dashboard_alert(alert_id: int, db: Session = Depends(get_db)):
     alert = db.query(DashboardSafetyAlert).filter(DashboardSafetyAlert.id == alert_id).first()
     if alert is None: raise HTTPException(status_code=404, detail="Dashboard alert not found")
     alert.status = "DISMISSED"; alert.dismissed_at = utc_now(); db.commit(); return _dashboard_alert_payload(alert)
+
+
+def _digital_twin_payload(record):
+    return {"id": record.id, "event_id": record.event_id, "name": record.name, "location_name": record.location_name,
+            "latitude": record.latitude, "longitude": record.longitude,
+            "event_boundary": json.loads(record.event_boundary_geojson) if record.event_boundary_geojson else None,
+            "restricted_areas": json.loads(record.restricted_areas_geojson) if record.restricted_areas_geojson else [],
+            "gates": json.loads(record.gates_json or "[]"), "expected_attendance": record.expected_attendance,
+            "arrival_pattern": record.arrival_pattern, "duration_minutes": record.duration_minutes, "status": record.status,
+            "overall_risk": record.overall_risk, "peak_density": record.peak_density,
+            "result": json.loads(record.snapshots_json) if record.snapshots_json else None,
+            "scenarios": json.loads(record.scenarios_json or "[]")}
+
+
+@app.post("/api/digital-twin/geocode")
+def geocode_digital_twin(payload: dict):
+    query = str(payload.get("query") or "").strip()
+    if len(query) < 3: raise HTTPException(status_code=422, detail="Enter at least 3 characters to search.")
+    url = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&countrycodes=in&q=" + quote(query + ", Tamil Nadu, India")
+    try:
+        request = Request(url, headers={"User-Agent": "CrowdGuard-DigitalTwin/1.0 project-demo"})
+        with urlopen(request, timeout=8) as response: data = json.loads(response.read().decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Location search is temporarily unavailable.") from exc
+    results = []
+    for item in data:
+        address = item.get("address") or {}
+        results.append({"name": item.get("display_name", "Tamil Nadu location").split(",")[0], "display_name": item.get("display_name"), "city": address.get("city") or address.get("town") or address.get("municipality") or address.get("county") or "Tamil Nadu", "type": item.get("type", "place"), "latitude": float(item["lat"]), "longitude": float(item["lon"])})
+    return {"results": results}
+
+
+@app.get("/api/digital-twin/search-locations")
+def search_digital_twin_locations(q: str = ""):
+    query = q.strip()
+    if len(query) < 3:
+        return {"results": []}
+    url = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&countrycodes=in&viewbox=76.0,13.6,80.4,8.0&bounded=0&q=" + quote(query + ", Tamil Nadu, India")
+    try:
+        request = Request(url, headers={"User-Agent": "CrowdGuard-DigitalTwin/1.0 project-demo"})
+        with urlopen(request, timeout=8) as response: data = json.loads(response.read().decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Location search is temporarily unavailable.") from exc
+    normalized = []
+    for item in data:
+        address = item.get("address") or {}
+        state = address.get("state") or "Tamil Nadu"
+        country = address.get("country") or "India"
+        normalized.append({"id": item.get("place_id"), "name": item.get("name") or item.get("display_name", "Tamil Nadu location").split(",")[0], "display_name": item.get("display_name"), "latitude": float(item["lat"]), "longitude": float(item["lon"]), "type": item.get("type", "place"), "city": address.get("city") or address.get("town") or address.get("municipality") or address.get("county") or "Tamil Nadu", "district": address.get("county") or address.get("state_district") or "Tamil Nadu", "state": state, "country": country})
+    normalized.sort(key=lambda result: (result["state"].lower() != "tamil nadu", result["name"].lower()))
+    return {"results": normalized}
+
+
+@app.get("/api/digital-twin/location-search")
+def photon_location_search(q: str = ""):
+    query = q.strip()
+    if len(query) < 3:
+        return {"results": []}
+    try:
+        url = "https://photon.komoot.io/api/?limit=8&lat=11.1271&lon=78.6569&q=" + quote(query)
+        raw = _cached_external_json(url, f"photon:{query.lower()}")
+        results = []
+        for feature in raw.get("features", []):
+            coords = (feature.get("geometry") or {}).get("coordinates") or []
+            props = feature.get("properties") or {}
+            if len(coords) < 2: continue
+            state = props.get("state") or ""
+            country = props.get("country") or "India"
+            feature_bounds = feature.get("bbox")
+            results.append({"id": str(props.get("osm_id") or f"{coords[1]}:{coords[0]}"), "name": props.get("name") or props.get("street") or props.get("city") or "Location", "displayName": ", ".join(part for part in [props.get("name"), props.get("street"), props.get("district") or props.get("city"), state, country] if part), "latitude": float(coords[1]), "longitude": float(coords[0]), "city": props.get("city") or props.get("town") or props.get("village") or "", "district": props.get("district") or "", "state": state, "country": country, "type": props.get("osm_value") or props.get("type") or "place", "bbox": feature_bounds if isinstance(feature_bounds, list) and len(feature_bounds) >= 4 else None})
+        results.sort(key=lambda item: ("tamil nadu" not in f"{item['state']} {item['displayName']}".lower(), item["name"].lower()))
+        return {"results": results[:5]}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Location search temporarily unavailable.") from exc
+
+
+@app.get("/api/digital-twin/reverse-geocode")
+def nominatim_reverse_geocode(lat: float, lon: float):
+    cache_key = f"reverse:{round(lat, 6)}:{round(lon, 6)}"
+    try:
+        url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&lat=" + quote(str(lat)) + "&lon=" + quote(str(lon))
+        raw = _cached_external_json(url, cache_key)
+        address = raw.get("address") or {}
+        name = address.get("amenity") or address.get("building") or address.get("road") or address.get("neighbourhood") or address.get("suburb") or address.get("town") or address.get("city") or "Exact address unavailable"
+        return {"name": name, "displayAddress": raw.get("display_name") or "Exact address unavailable", "latitude": lat, "longitude": lon}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Exact address unavailable.") from exc
+
+
+@app.get("/api/events/{event_id}/digital-twin")
+def get_digital_twin(event_id: int, db: Session = Depends(get_db)):
+    event = db.query(Event).filter(Event.id == event_id).first()
+    if event is None: raise HTTPException(status_code=404, detail="Event not found")
+    record = db.query(DigitalTwinSimulation).filter(DigitalTwinSimulation.event_id == event_id).order_by(DigitalTwinSimulation.id.desc()).first()
+    return {"event": {"id": event.id, "event_name": event.event_name, "location": event.location, "expected_crowd_size": event.expected_crowd_size, "venue_capacity": event.venue_capacity, "entry_gates": event.entry_gates, "exit_gates": event.exit_gates, "emergency_exits": event.emergency_exits}, "simulation": _digital_twin_payload(record) if record else None}
+
+
+@app.post("/api/events/{event_id}/digital-twin")
+def save_digital_twin(event_id: int, payload: dict, db: Session = Depends(get_db)):
+    event = db.query(Event).filter(Event.id == event_id).first()
+    if event is None: raise HTTPException(status_code=404, detail="Event not found")
+    now = utc_now(); boundary = payload.get("event_boundary")
+    record = DigitalTwinSimulation(event_id=event_id, name=str(payload.get("name") or f"{event.event_name} pre-event study"), location_name=str(payload.get("location_name") or event.location), latitude=float(payload.get("latitude") or 0), longitude=float(payload.get("longitude") or 0), event_boundary_geojson=json.dumps(boundary) if boundary else None, restricted_areas_geojson=json.dumps(payload.get("restricted_areas") or []), gates_json=json.dumps(payload.get("gates") or []), expected_attendance=max(0, int(payload.get("expected_attendance") or event.expected_crowd_size)), arrival_pattern=str(payload.get("arrival_pattern") or "NORMAL"), duration_minutes=max(15, int(payload.get("duration_minutes") or event.event_duration_minutes or 60)), status="DRAFT", created_at=now, updated_at=now)
+    db.add(record); db.commit(); db.refresh(record); return _digital_twin_payload(record)
+
+
+@app.post("/api/digital-twin/simulations/{simulation_id}/run")
+def run_digital_twin(simulation_id: int, payload: dict | None = None, db: Session = Depends(get_db)):
+    record = db.query(DigitalTwinSimulation).filter(DigitalTwinSimulation.id == simulation_id).first()
+    if record is None: raise HTTPException(status_code=404, detail="Simulation not found")
+    config = {"expected_attendance": record.expected_attendance, "arrival_pattern": record.arrival_pattern, "duration_minutes": record.duration_minutes, "event_boundary": json.loads(record.event_boundary_geojson or "{}"), "gates": json.loads(record.gates_json or "[]")}
+    result = run_simulation(config); record.status = "COMPLETE"; record.overall_risk = result["final"]["risk"]; record.peak_density = result["peak_density"]; record.snapshots_json = json.dumps(result); record.updated_at = utc_now(); db.commit(); db.refresh(record)
+    return _digital_twin_payload(record)
+
+
+@app.get("/api/digital-twin/simulations/{simulation_id}/results")
+def get_digital_twin_results(simulation_id: int, db: Session = Depends(get_db)):
+    record = db.query(DigitalTwinSimulation).filter(DigitalTwinSimulation.id == simulation_id).first()
+    if record is None: raise HTTPException(status_code=404, detail="Simulation not found")
+    return _digital_twin_payload(record)
+
+
+@app.post("/api/digital-twin/simulations/{simulation_id}/scenarios")
+def run_digital_twin_scenario(simulation_id: int, payload: dict, db: Session = Depends(get_db)):
+    record = db.query(DigitalTwinSimulation).filter(DigitalTwinSimulation.id == simulation_id).first()
+    if record is None or not record.snapshots_json: raise HTTPException(status_code=404, detail="Run a baseline simulation first")
+    config = {"expected_attendance": record.expected_attendance, "arrival_pattern": record.arrival_pattern, "duration_minutes": record.duration_minutes, "event_boundary": json.loads(record.event_boundary_geojson or "{}"), "gates": json.loads(record.gates_json or "[]")}
+    for gate in config["gates"]:
+        if gate.get("name") == payload.get("gate_name"): gate["enabled"] = payload.get("action") != "close"
+    if payload.get("action") == "open": config["gates"].append({"name": payload.get("gate_name") or "Gate D", "type": "ENTRY", "capacity": int(payload.get("capacity") or 1200), "arrival_share": 15, "enabled": True})
+    scenario = run_simulation(config); scenarios = json.loads(record.scenarios_json or "[]"); scenarios.append({"name": str(payload.get("name") or "Scenario"), "configuration": payload, "result": scenario}); record.scenarios_json = json.dumps(scenarios); record.updated_at = utc_now(); db.commit(); return {"baseline": json.loads(record.snapshots_json), "scenario": scenario, "scenarios": scenarios}

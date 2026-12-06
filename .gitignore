@@ -220,3 +220,45 @@ __marimo__/
 *.db
 *.db-journal
 uploads/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Node
+node_modules/
+dist/
+build/
+
+# Logs
+*.log
+
+# IDE
+.vscode/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Generated cache
+phase3/cache/
+phase3/time_machine_cache/
+phase6/cache/
+
+# Training outputs
+runs/
+
+# Uploaded videos
+phase2/videos/

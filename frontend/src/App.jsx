@@ -15,6 +15,8 @@ import Phase1Summary from './pages/Phase1Summary'
 import MonitoringLaunch from './pages/MonitoringLaunch'
 import FlowIntelligence from './pages/FlowIntelligence'
 import DigitalTwin from './pages/DigitalTwin'
+import PreEventDigitalTwin from './pages/PreEventDigitalTwin'
+import DigitalTwinMapExperience from './pages/DigitalTwinMapExperience'
 import CrowdTimeMachine from './pages/CrowdTimeMachine'
 import ResponseCommander from './pages/ResponseCommander'
 import CommunicationCenterPage from './pages/CommunicationCenterPage'
@@ -50,7 +52,10 @@ function App() {
             <Route path="/organizer/events/:eventId/phase1-summary" element={<Phase1Summary />} />
             <Route path="/organizer/events/:eventId/monitoring" element={<MonitoringLaunch />} />
             <Route path="/organizer/events/:eventId/flow-intelligence/:flowAnalysisId" element={<FlowIntelligence />} />
-            <Route path="/organizer/events/:eventId/digital-twin/:sessionId" element={<DigitalTwin />} />
+            <Route path="/organizer/events/:eventId/digital-twin/:sessionId" element={<DigitalTwinMapExperience />} />
+            <Route path="/organizer/events/:eventId/monitoring-digital-twin/:sessionId" element={<DigitalTwin />} />
+            <Route path="/organizer/events/:eventId/digital-twin-simulation" element={<DigitalTwinMapExperience />} />
+            <Route path="/organizer/events/:eventId/digital-twin-configure" element={<PreEventDigitalTwin />} />
             <Route path="/organizer/events/:eventId/crowd-time-machine" element={<CrowdTimeMachine />} />
             <Route path="/organizer/events/:eventId/response-commander" element={<ResponseCommander />} />
             <Route path="/organizer/events/:eventId/response-commander/communication-center" element={<CommunicationCenterPage />} />

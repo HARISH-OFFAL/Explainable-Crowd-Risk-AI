@@ -67,7 +67,7 @@ function MonitoringLaunch() {
     const form = modal.querySelector('form'); const recipient = modal.querySelector('#alert-recipient'); const feedback = modal.querySelector('.monitor-alert-feedback'); const send = modal.querySelector('.alert-send')
     const close = () => { modal.hidden = true; trigger.focus() }
     const open = () => { modal.hidden = false; feedback.textContent = ''; recipient.focus() }
-    const submit = async (event) => { event.preventDefault(); if (send.disabled) return; send.disabled = true; feedback.textContent = 'Sending alert...'; const data = Object.fromEntries(new FormData(form)); try { const response = await fetch(`${API_URL}/monitoring-sessions/${session.id}/email-alert`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recipient_email: data.recipient_email, operator_note: data.operator_note || '', attach_snapshot: data.attach_snapshot === 'on' }) }); const result = await response.json(); if (!response.ok) throw new Error(result.detail || 'send failed'); feedback.textContent = result.message; form.reset(); form.querySelector('[name="attach_snapshot"]').checked = true } catch { feedback.textContent = 'Unable to send monitoring alert. Please try again.' } finally { send.disabled = false } }
+    const submit = async (event) => { event.preventDefault(); if (send.disabled) return; send.disabled = true; send.textContent = 'SENDING...'; feedback.textContent = 'Sending alert...'; const data = Object.fromEntries(new FormData(form)); try { const response = await fetch(`${API_URL}/monitoring-sessions/${session.id}/email-alert`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recipient_email: data.recipient_email, operator_note: data.operator_note || '', attach_snapshot: data.attach_snapshot === 'on' }) }); const result = await response.json(); if (!response.ok) throw new Error(result.detail || 'Unable to send email.'); feedback.textContent = result.message || 'Monitoring alert sent successfully.'; form.reset(); form.querySelector('[name="attach_snapshot"]').checked = true } catch (error) { feedback.textContent = error.name === 'TypeError' ? 'Unable to reach the CrowdGuard backend.' : (error.message || 'Unable to send email.') } finally { send.disabled = false; send.textContent = 'SEND ALERT' } }
     trigger.addEventListener('click', open); modal.querySelector('.alert-cancel').addEventListener('click', close); modal.addEventListener('click', (event) => { if (event.target === modal) close() }); form.addEventListener('submit', submit)
     return () => { trigger.remove(); modal.remove() }
   }, [session])
@@ -96,7 +96,16 @@ function MonitoringLaunch() {
       polling = true
       try {
         const response = await fetch(`${API_URL}/monitoring-sessions/${session.id}/analytics`, { signal: controller.signal })
-        if (!response.ok || !active) return
+        if (!response.ok || !active) {
+          if (response.status === 404 && active) {
+            active = false
+            sessionRef.current = null
+            setSession(null)
+            setAnalytics(EMPTY)
+            setError('This monitoring session is no longer active. Start monitoring again.')
+          }
+          return
+        }
         const data = await response.json()
         if (active) {
           setAnalytics(data)
